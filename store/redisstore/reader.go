@@ -44,7 +44,7 @@ func (s *redisStore) probeEventsStream(ctx context.Context) error {
 }
 
 func (s *redisStore) readEvents(ctx context.Context, out chan<- *stepline.CancelEvent) {
-	lastID := "$"
+	lastID := "0"
 
 	for ctx.Err() == nil {
 		res, err := s.client.XRead(ctx, &redis.XReadArgs{

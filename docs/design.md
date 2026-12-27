@@ -202,9 +202,12 @@ called: `TIME` works in Lua without it, and it is deprecated in Redis 7.
   request reached Redis. A single ticket cancel and the batch sent by
   `Shutdown` are the same script.
 - `Subscribe()`. One stream reader per process: a loop of `XREAD BLOCK 0
-  STREAMS stepline:{key}:events <lastID>`, starting at `$` (entries added
-  after construction; nothing before it matters, there are no tickets
-  yet), then always the ID of the last entry processed. A broken
+  STREAMS stepline:{key}:events <lastID>`, starting at `0`, then always
+  the ID of the last entry processed. Entries already in the stream are
+  read once and change nothing: every ticket enqueued later has a reply
+  version at or above theirs. Not `$`: Redis resolves it again on every
+  call, so before the first entry arrives an entry added between two
+  calls would be skipped. A broken
   connection is re-established by the client and the loop continues from
   that ID, so no entry is skipped while it still exists in the stream.
   `NewLimiter` runs one non-blocking read first, the loud check.
