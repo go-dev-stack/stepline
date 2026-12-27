@@ -30,5 +30,7 @@ A store must:
   reply carries the version it reflects.
 - Return every failure as an error. Never block to wait a failure out.
 - Own timeouts and retries, or leave them to the database client. The
-  Limiter adds none: it passes the caller's context, or
-  `context.WithoutCancel` for `Cancel`.
+  Limiter adds none. `Enqueue` gets the caller's context. `Cancel` gets a
+  context that is not cancelled: `context.WithoutCancel` of the caller's from
+  `Wait`, `context.Background()` from `Shutdown`. `Subscribe` gets a context
+  that the Limiter cancels in `Shutdown`.

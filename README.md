@@ -56,7 +56,7 @@ tickets. Redis enqueues them sequentially, in arrival order.
 1. One limiter per provider budget, usually one API key. The key names the
    budget, for example `slack`.
 2. Create the store with `redisstore.NewStore(ctx, client, key, rate,
-   period)`, then the limiter with `stepline.NewLimiter(ctx, store)`. Both
+   period)`, then the limiter with `stepline.NewLimiter(store)`. Both
    return an error if Redis is not reachable.
 3. Timeouts and retries for Redis calls belong to your Redis client. With
    go-redis, keep the defaults of `DialTimeout`, `ReadTimeout`,
@@ -64,8 +64,8 @@ tickets. Redis enqueues them sequentially, in arrival order.
 4. Call `Wait(ctx)` before every request that spends the budget, all of
    them, not only the busy ones. How you wire it into your code is up to
    you.
-5. On shutdown call `Shutdown(ctx)`. Waiting calls finish while `ctx` lives,
-   the rest get `ErrClosed`.
+5. On shutdown call `Shutdown(timeout)`. Waiting calls get the timeout to
+   finish, the rest get `ErrClosed`.
 
 ## Errors
 

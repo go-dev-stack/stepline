@@ -10,7 +10,7 @@ the [glossary](../README.md#glossary). Open work is in the
 | Role | How many | Lives | Owns |
 |---|---|---|---|
 | Store | one Redis, shared by every process | forever | the queue, the clock, the events. `Store` is the interface name; Redis is its only implementation, and this document describes the Redis behaviour directly |
-| Limiter | one per process per limiter key | from construction to `Shutdown(ctx)` | the Store, the interval read from it, a `*slog.Logger` (Debug only, discard when absent), the Subscriber, the registry of tickets waiting in this process. Safe for concurrent use by any number of callers |
+| Limiter | one per process per limiter key | from construction to `Shutdown(timeout)` | the Store, the interval read from it, a `*slog.Logger` (Debug only, discard when absent), the Subscriber, the registry of tickets waiting in this process. Safe for concurrent use by any number of callers |
 | Subscriber | one goroutine per Limiter | as long as the Limiter | the stream reader connection and the ID of the last entry it processed; parses each event once and applies it to the registry with `applyCancel`, adding a count to every affected ticket's counter and poking it (see [Fan-out](#fan-out-how-one-event-reaches-the-tickets-of-a-process)) |
 | Ticket | one per `Wait(ctx)` call | from `Wait` start to `Wait` return | its number, dueAt, one timer, its entry in the registry, the `ticket` struct (counter, notify channel, backlog). It is the calling goroutine itself, blocked inside `Wait` until its slot. That goroutine already exists before `Wait` is called: a gin handler goroutine, an asynq worker, or one of the errgroup goroutines that call the client in parallel. Inside `Wait` there are no goroutines either, only one `select` over four channels: the timer, the notify channel, `ctx.Done()`, and the Limiter's closing channel |
 | Caller | outside the package | | the goroutine that calls `Wait` before each request to the provider. How it is wired into the caller's code is the caller's choice, not designed here |
@@ -256,13 +256,13 @@ Per ticket, one value: dueAt.
    cancel still reaches Redis after the caller's context died; the Redis
    client's own timeouts bound the call. Then return `ctx.Err()`.
 5. Any Store error: return the exported unavailable error, never block.
-6. `Shutdown(ctx)` on the Limiter: new `Wait` calls return `ErrClosed` at
-   once. Registered tickets keep waiting while `ctx` is alive and finish
-   on their own. When `ctx` ends, or at once if it is already done, the
-   Limiter sends every remaining number to the Store in one `Cancel`,
-   ascending, wakes those tickets with `ErrClosed`, stops the Subscriber
-   and closes the subscription. Returns `ctx.Err()` if it had to cut
-   tickets off, nil if they all finished. Idempotent through
+6. `Shutdown(timeout)` on the Limiter: new `Wait` calls return `ErrClosed`
+   immediately. Registered tickets keep waiting until the timeout passes and
+   finish on their own. When it passes, or immediately if it is zero or
+   negative, the Limiter sends every remaining number to the Store in one
+   `Cancel`, ascending, wakes those tickets with `ErrClosed`, stops the
+   Subscriber and closes the subscription. Returns `ErrShutdownTimeout` if it
+   had to cut tickets off, nil if they all finished. Idempotent through
    `sync.Once`. It waits on a `drained` channel that the registry closes
    when its last live or pending ticket is removed, so it never polls.
    There is no separate `Close`.
@@ -408,7 +408,7 @@ really work, not nominally:
 - `redisstore.NewStore(ctx, client, key, rate, period) (stepline.Store,
   error)`: loads the Lua scripts with `SCRIPT LOAD`. Proves the connection
   and the scripts; later calls use `EVALSHA` with no first-call fallback.
-- `stepline.NewLimiter(ctx, store, opts...) (*Limiter, error)`: opens the
+- `stepline.NewLimiter(store, opts...) (*Limiter, error)`: opens the
   subscription and waits for Redis to confirm it with `XLEN` on the
   stream, which returns 0 when the stream does not exist yet. Options:
   `WithLogger`.
@@ -517,8 +517,8 @@ Limiter
 - No 429 handling. The caller re-Waits or gives up.
 - Cancel is sent on `context.WithoutCancel(ctx)`, best effort, bounded by
   the Redis client's own timeouts.
-- `Shutdown(ctx)` is the only way down: graceful while `ctx` lives, one
-  batched `Cancel` for the rest when it ends. No `Close`.
+- `Shutdown(timeout)` is the only way down: graceful until the timeout
+  passes, then one batched `Cancel` for the rest. No `Close`.
 - The timer is reset only when dueAt changes.
 - Config is rate and period, nothing else. No tuning knobs.
 - Logging is `slog` Debug only; no logger means no output.

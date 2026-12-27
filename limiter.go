@@ -37,7 +37,7 @@ type Limiter struct {
 	shutdownErr  error
 }
 
-func NewLimiter(ctx context.Context, store Store, opts ...Option) (*Limiter, error) {
+func NewLimiter(store Store, opts ...Option) (*Limiter, error) {
 	cfg := limiterConfig{logger: slog.New(slog.DiscardHandler)}
 
 	for _, opt := range opts {
@@ -46,7 +46,7 @@ func NewLimiter(ctx context.Context, store Store, opts ...Option) (*Limiter, err
 
 	interval := store.Interval()
 
-	subCtx, subCancel := context.WithCancel(ctx)
+	subCtx, subCancel := context.WithCancel(context.Background())
 
 	events, err := store.Subscribe(subCtx)
 	if err != nil {
@@ -87,8 +87,8 @@ func NewLimiter(ctx context.Context, store Store, opts ...Option) (*Limiter, err
 //   - the store fails: an error wrapping [ErrStoreUnavailable] at once. Wait
 //     never waits a failure out; you decide whether to call the provider.
 //   - after [Limiter.Shutdown] starts: [ErrClosed] at once. A call already
-//     waiting keeps its place and gets [ErrClosed] only if the Shutdown ctx
-//     ends first.
+//     waiting keeps its place and gets [ErrClosed] only if the Shutdown timeout
+//     passes first.
 func (l *Limiter) Wait(ctx context.Context) error {
 	if l.closed.Load() {
 		return ErrClosed
@@ -171,16 +171,16 @@ func (l *Limiter) Wait(ctx context.Context) error {
 	}
 }
 
-func (l *Limiter) Shutdown(ctx context.Context) error {
+func (l *Limiter) Shutdown(timeout time.Duration) error {
 	l.closed.Store(true)
 	l.shutdownOnce.Do(func() {
-		l.shutdownErr = l.doShutdown(ctx)
+		l.shutdownErr = l.doShutdown(timeout)
 	})
 
 	return l.shutdownErr
 }
 
-func (l *Limiter) doShutdown(ctx context.Context) error {
+func (l *Limiter) doShutdown(timeout time.Duration) error {
 	defer func() {
 		l.subCancel()
 		<-l.subDone
@@ -192,20 +192,24 @@ func (l *Limiter) doShutdown(ctx context.Context) error {
 		return nil
 	}
 
+	timer := time.NewTimer(timeout)
+
+	defer timer.Stop()
+
 	select {
 	case <-drained:
 		return nil
 
-	case <-ctx.Done():
+	case <-timer.C:
 		nums := l.reg.drainNumbers()
 		close(l.closing)
 
 		if len(nums) > 0 {
-			if err := l.store.Cancel(context.WithoutCancel(ctx), nums...); err != nil {
-				l.logger.DebugContext(ctx, "stepline: shutdown cancel failed", "error", err)
+			if err := l.store.Cancel(context.Background(), nums...); err != nil {
+				l.logger.Debug("stepline: shutdown cancel failed", "error", err)
 			}
 		}
 
-		return ctx.Err()
+		return ErrShutdownTimeout
 	}
 }

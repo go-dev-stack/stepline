@@ -5,16 +5,27 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/go-dev-stack/stepline"
+	"github.com/go-dev-stack/stepline/store/redisstore"
 )
 
-func TestWaitIdleReturnsAtOnce(t *testing.T) {
+const (
+	rate     = 10
+	interval = 100 * time.Millisecond
+
+	longDeadline  = 5 * time.Second
+	shortDeadline = 10 * time.Millisecond
+)
+
+func TestWaitIdleReturnsImmediately(t *testing.T) {
 	t.Parallel()
 
-	client := newRedisClient(t, newMiniredisAddr(t))
-	limiter, _ := newLimiter(t, client, "provider")
+	limiter := newLimiter(t)
 
 	ctx, cancel := context.WithTimeout(t.Context(), longDeadline)
 
@@ -25,14 +36,13 @@ func TestWaitIdleReturnsAtOnce(t *testing.T) {
 	elapsed := time.Since(start)
 
 	require.NoError(t, err)
-	assertReturnsAtOnce(t, elapsed)
+	assert.Less(t, elapsed, interval)
 }
 
 func TestWaitErrDeadlineTooShort(t *testing.T) {
 	t.Parallel()
 
-	client := newRedisClient(t, newMiniredisAddr(t))
-	limiter, _ := newLimiter(t, client, "provider")
+	limiter := newLimiter(t)
 
 	firstCtx, firstCancel := context.WithTimeout(t.Context(), longDeadline)
 
@@ -52,14 +62,13 @@ func TestWaitErrDeadlineTooShort(t *testing.T) {
 	// deadline=10ms < interval=100ms
 	require.ErrorIs(t, err, stepline.ErrDeadlineTooShort)
 	require.NotErrorIs(t, err, context.DeadlineExceeded)
-	assertReturnsAtOnce(t, elapsed)
+	assert.Less(t, elapsed, interval)
 }
 
 func TestWaitErrNoDeadline(t *testing.T) {
 	t.Parallel()
 
-	client := newRedisClient(t, newMiniredisAddr(t))
-	limiter, _ := newLimiter(t, client, "provider")
+	limiter := newLimiter(t)
 
 	ctx := context.WithoutCancel(t.Context())
 
@@ -68,5 +77,26 @@ func TestWaitErrNoDeadline(t *testing.T) {
 	elapsed := time.Since(start)
 
 	require.ErrorIs(t, err, stepline.ErrNoDeadline)
-	assertReturnsAtOnce(t, elapsed)
+	assert.Less(t, elapsed, interval)
+}
+
+func newLimiter(t *testing.T) *stepline.Limiter {
+	t.Helper()
+
+	client := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+
+	t.Cleanup(func() { client.Close() })
+
+	store, err := redisstore.NewStore(t.Context(), client, "provider", rate, stepline.PerSecond)
+	require.NoError(t, err)
+	require.Equal(t, interval, store.Interval())
+
+	limiter, err := stepline.NewLimiter(store)
+	require.NoError(t, err)
+
+	t.Cleanup(func() {
+		_ = limiter.Shutdown(0)
+	})
+
+	return limiter
 }
