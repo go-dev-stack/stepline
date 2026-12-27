@@ -30,8 +30,8 @@ type Limiter struct {
 	closed  atomic.Bool
 	closing chan struct{}
 
-	subCancel context.CancelFunc
-	subDone   chan struct{}
+	cancelSubscription context.CancelFunc
+	subscriptionDone   chan struct{}
 
 	shutdownOnce sync.Once
 	shutdownErr  error
@@ -46,27 +46,27 @@ func NewLimiter(store Store, opts ...Option) (*Limiter, error) {
 
 	interval := store.Interval()
 
-	subCtx, subCancel := context.WithCancel(context.Background())
+	subscriptionCtx, cancelSubscription := context.WithCancel(context.Background())
 
-	events, err := store.Subscribe(subCtx)
+	events, err := store.Subscribe(subscriptionCtx)
 	if err != nil {
-		subCancel()
+		cancelSubscription()
 
 		return nil, err
 	}
 
 	l := &Limiter{
-		store:     store,
-		interval:  interval,
-		logger:    cfg.logger,
-		reg:       &registry{},
-		closing:   make(chan struct{}),
-		subCancel: subCancel,
-		subDone:   make(chan struct{}),
+		store:              store,
+		interval:           interval,
+		logger:             cfg.logger,
+		reg:                &registry{},
+		closing:            make(chan struct{}),
+		cancelSubscription: cancelSubscription,
+		subscriptionDone:   make(chan struct{}),
 	}
 
 	go func() {
-		defer close(l.subDone)
+		defer close(l.subscriptionDone)
 
 		runSubscriber(events, l.reg, l.logger)
 	}()
@@ -186,8 +186,10 @@ func (l *Limiter) Shutdown(timeout time.Duration) error {
 
 func (l *Limiter) doShutdown(timeout time.Duration) error {
 	defer func() {
-		l.subCancel()
-		<-l.subDone
+		l.cancelSubscription()
+
+		// Wait for Store to close the subscription chan.
+		<-l.subscriptionDone
 	}()
 
 	drained := l.reg.beginDrain()
