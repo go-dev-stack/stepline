@@ -80,7 +80,7 @@ func (r *registry) promote(t *ticket, number, version int64) int64 {
 func (r *registry) insertLocked(t *ticket) {
 	i := len(r.tickets)
 
-	for i > 0 {
+	for i > r.head {
 		c := r.tickets[i-1]
 
 		if c == nil {

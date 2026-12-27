@@ -331,7 +331,8 @@ unavailable error from the client's timeout, backlog dropped.
 
 The move into `tickets` is an insert, not an append. Replies of two
 tickets enqueued at the same moment can cross on different pooled
-connections, so 19 may arrive before 18. Scan back from the tail,
+connections, so 19 may arrive before 18. Scan back from the tail, no
+further than `head`,
 skipping holes, to the first number below mine, shift the rest right by
 one, place the ticket. A binary search does not work on a slice with nil
 holes. Crossing only happens among tickets enqueued within the same few
