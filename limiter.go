@@ -65,7 +65,11 @@ func NewLimiter(store Store, opts ...Option) (*Limiter, error) {
 		subDone:   make(chan struct{}),
 	}
 
-	go runSubscriber(events, l.reg, l.logger, l.subDone)
+	go func() {
+		defer close(l.subDone)
+
+		runSubscriber(events, l.reg, l.logger)
+	}()
 
 	return l, nil
 }

@@ -26,7 +26,11 @@ func (s *redisStore) Subscribe(ctx context.Context) (<-chan *stepline.CancelEven
 
 	out := make(chan *stepline.CancelEvent)
 
-	go s.readEvents(ctx, out)
+	go func() {
+		defer close(out)
+
+		s.readEvents(ctx, out)
+	}()
 
 	return out, nil
 }
@@ -40,8 +44,6 @@ func (s *redisStore) probeEventsStream(ctx context.Context) error {
 }
 
 func (s *redisStore) readEvents(ctx context.Context, out chan<- *stepline.CancelEvent) {
-	defer close(out)
-
 	lastID := "$"
 
 	for ctx.Err() == nil {

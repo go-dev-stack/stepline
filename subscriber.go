@@ -4,9 +4,7 @@ import (
 	"log/slog"
 )
 
-func runSubscriber(events <-chan *CancelEvent, reg *registry, logger *slog.Logger, done chan<- struct{}) {
-	defer close(done)
-
+func runSubscriber(events <-chan *CancelEvent, reg *registry, logger *slog.Logger) {
 	var lastVersion int64
 
 	first := true
