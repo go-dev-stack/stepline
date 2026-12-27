@@ -229,6 +229,8 @@ linters:
 
     wsl_v5:
       default: all
+      disable:
+        - defer
       allow-first-in-block: false
       allow-whole-block: false
       branch-max-lines: 1
