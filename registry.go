@@ -13,7 +13,7 @@ const (
 
 type registry struct {
 	mu       sync.Mutex
-	tickets  []*ticket
+	queued   []*ticket
 	pending  []*ticket
 	head     int
 	live     int
@@ -78,10 +78,10 @@ func (r *registry) promote(t *ticket, number, version int64) int64 {
 }
 
 func (r *registry) insertLocked(t *ticket) {
-	i := len(r.tickets)
+	i := len(r.queued)
 
 	for i > r.head {
-		c := r.tickets[i-1]
+		c := r.queued[i-1]
 
 		if c == nil {
 			i--
@@ -96,17 +96,17 @@ func (r *registry) insertLocked(t *ticket) {
 		i--
 	}
 
-	r.tickets = append(r.tickets, nil)
+	r.queued = append(r.queued, nil)
 
-	for k := len(r.tickets) - 1; k > i; k-- {
-		r.tickets[k] = r.tickets[k-1]
+	for k := len(r.queued) - 1; k > i; k-- {
+		r.queued[k] = r.queued[k-1]
 
-		if r.tickets[k] != nil {
-			r.tickets[k].idx = k
+		if r.queued[k] != nil {
+			r.queued[k].idx = k
 		}
 	}
 
-	r.tickets[i] = t
+	r.queued[i] = t
 	t.idx = i
 	r.live++
 }
@@ -114,13 +114,13 @@ func (r *registry) insertLocked(t *ticket) {
 func (r *registry) remove(t *ticket) {
 	r.mu.Lock()
 
-	if t.idx < len(r.tickets) && r.tickets[t.idx] == t {
-		r.tickets[t.idx] = nil
+	if t.idx < len(r.queued) && r.queued[t.idx] == t {
+		r.queued[t.idx] = nil
 
 		if t.idx == r.head {
 			r.head++
 
-			for r.head < len(r.tickets) && r.tickets[r.head] == nil {
+			for r.head < len(r.queued) && r.queued[r.head] == nil {
 				r.head++
 			}
 		}
@@ -162,33 +162,33 @@ func (r *registry) compactLocked() {
 		return
 	}
 
-	if cap(r.tickets) > compactShrinkCapFactor*r.live && cap(r.tickets) > compactShrinkCapFloor {
+	if cap(r.queued) > compactShrinkCapFactor*r.live && cap(r.queued) > compactShrinkCapFloor {
 		fresh := make([]*ticket, r.live)
 		w := 0
 
-		for i := r.head; i < len(r.tickets); i++ {
-			if t := r.tickets[i]; t != nil {
+		for i := r.head; i < len(r.queued); i++ {
+			if t := r.queued[i]; t != nil {
 				fresh[w] = t
 				t.idx = w
 				w++
 			}
 		}
 
-		r.tickets = fresh
+		r.queued = fresh
 	} else {
 		w := 0
 
-		for i := r.head; i < len(r.tickets); i++ {
-			if t := r.tickets[i]; t != nil {
-				r.tickets[w] = t
+		for i := r.head; i < len(r.queued); i++ {
+			if t := r.queued[i]; t != nil {
+				r.queued[w] = t
 				t.idx = w
 				w++
 			}
 		}
 
-		clear(r.tickets[w:])
+		clear(r.queued[w:])
 
-		r.tickets = r.tickets[:w]
+		r.queued = r.queued[:w]
 	}
 
 	r.head = 0
@@ -201,8 +201,8 @@ func (r *registry) applyCancel(ev *CancelEvent) (notified, skipped int) {
 	j := 0
 	n := len(ev.Tickets)
 
-	for i := r.head; i < len(r.tickets); i++ {
-		t := r.tickets[i]
+	for i := r.head; i < len(r.queued); i++ {
+		t := r.queued[i]
 
 		if t == nil {
 			continue
@@ -244,13 +244,13 @@ func (r *registry) drainNumbers() []int64 {
 
 	nums := make([]int64, 0, r.live)
 
-	for i := r.head; i < len(r.tickets); i++ {
-		if t := r.tickets[i]; t != nil {
+	for i := r.head; i < len(r.queued); i++ {
+		if t := r.queued[i]; t != nil {
 			nums = append(nums, t.number)
 		}
 	}
 
-	r.tickets = nil
+	r.queued = nil
 	r.pending = nil
 	r.head = 0
 	r.live = 0

@@ -291,7 +291,7 @@ the given order; the Subscriber never sorts and never copies it.
 The `ticket` struct. One per waiting ticket: `number`, `replyVersion`, `pending`
 (an atomic counter of intervals to subtract), `notify` (a channel of size
 one, used only as a wake-up), `backlog` (a slice of event pointers, used
-only before the reply arrives), `idx` (its index in `tickets`, so a
+only before the reply arrives), `idx` (its index in `queued`, so a
 removal is O(1) and needs no scan). The counter carries the value, the channel
 only says "look"; a `chan int` of size one could not add up two wake-ups
 without blocking the Subscriber or losing a count. Pointers, not structs,
@@ -300,15 +300,15 @@ same references either way. About 150 bytes per ticket, 9MB at 60k.
 
 The registry. One structure owned by the Limiter, guarded by one mutex:
 
-- `tickets []*ticket`, ordered by number.
+- `queued []*ticket`, ordered by number.
 - `pending []*ticket`, tickets whose enqueue request is in flight, number
   and version unknown. A handful at any moment.
-- `head int`, index of the first live entry in `tickets`; everything
+- `head int`, index of the first live entry in `queued`; everything
   before it is consumed.
 - `live int`, `dead int` (holes plus consumed prefix).
 
 Two parties touch it. Tickets, in their callers' goroutines: register,
-move from `pending` to `tickets` on reply, leave on fire, cancel or
+move from `pending` to `queued` on reply, leave on fire, cancel or
 `ErrClosed`. The Subscriber goroutine: one pass per event. They meet only
 through the mutex; the Subscriber never calls into a ticket, a ticket
 never sees an event.
@@ -320,7 +320,7 @@ appends every event pointer to that ticket's backlog instead of counting.
 When the reply arrives the ticket fills in number and version, applies
 the backlog events whose version is above its own (count the numbers
 below its number, subtract), clears the backlog, and moves from `pending`
-into `tickets`. An event processed before the ticket existed was applied
+into `queued`. An event processed before the ticket existed was applied
 before the enqueue, so its version is below the reply's and is correctly
 ignored. This is exact, needs no size, and closes the only way a ticket
 could miss a shift. A missed shift is not "late and safe": the ticket
@@ -329,7 +329,7 @@ calls in one interval. The backlog has no cap; it grows by one pointer
 per event for one round trip, and a reply that never comes ends with the
 unavailable error from the client's timeout, backlog dropped.
 
-The move into `tickets` is an insert, not an append. Replies of two
+The move into `queued` is an insert, not an append. Replies of two
 tickets enqueued at the same moment can cross on different pooled
 connections, so 19 may arrive before 18. Scan back from the tail, no
 further than `head`,
@@ -343,11 +343,11 @@ few pointers. The slice grows by `append`; there is no fixed size.
 so the event is applied to one consistent snapshot. It is the merge step
 of merge sort, a two-pointer linear merge of two sorted lists:
 
-1. `i` runs over `tickets` from `head`, skipping nil holes; `j` runs over
+1. `i` runs over `queued` from `head`, skipping nil holes; `j` runs over
    `numbers`, both starting at 0.
-2. While `numbers[j]` is below `tickets[i].number`, advance `j`. Now `j`
+2. While `numbers[j]` is below `queued[i].number`, advance `j`. Now `j`
    is exactly how many cancelled numbers are below this ticket.
-3. If `j` is above zero and `tickets[i].replyVersion` is below the
+3. If `j` is above zero and `queued[i].replyVersion` is below the
    event's version: `pending.Add(j)`, non-blocking send on `notify`. If
    the channel already holds a wake-up the send is skipped; the counter
    keeps the truth.
@@ -355,7 +355,7 @@ of merge sort, a two-pointer linear merge of two sorted lists:
    bigger number.
 5. Then over `pending`: append the event pointer to each backlog.
 
-Each index moves forward only, so one event costs `len(tickets) +
+Each index moves forward only, so one event costs `len(queued) +
 len(numbers)` steps plus one add and one send per affected ticket: 6k
 tickets and a 6k batch is 12k steps. No search, no map iteration. With
 tickets 13, 16, 17, 20, 22 and numbers 14, 15, 21: at 13 `j` stays 0; at
@@ -370,14 +370,14 @@ from the front sets its entry to nil and advances `head`; a ticket leaving
 from the middle sets its entry to nil and becomes a hole that `applyCancel` and the
 insert skip. Setting to nil frees the ticket at once. When `dead > live`
 and `dead > 1024`, the goroutine that just removed compacts, still under
-the lock. First decision, shrink or not: if `cap(tickets) > 4 * live` and
+the lock. First decision, shrink or not: if `cap(queued) > 4 * live` and
 `cap > 1024`, allocate a fresh slice of length `live`, copy the non-nil
 pointers into it and drop the old array whole, so a burst does not pin
 memory. Otherwise in place: one loop copies every non-nil pointer forward
 in the same backing array (`w` never passes `r`, so nothing unread is
 overwritten; the prefix before `head` needs no clearing, `w` writes over
 it), `clear` on the tail beyond the new length so the GC can take those
-tickets, then `tickets = tickets[:w]`, safe because the capacity stays
+tickets, then `queued = queued[:w]`, safe because the capacity stays
 and later appends write over nil slots. Both ways end with `head = 0`,
 `dead = 0`, and ticket pointers unchanged, so every ticket keeps its
 own. The shrink check runs only inside a triggered compaction, never on
@@ -387,7 +387,7 @@ That is rare enough, and that is why
 compaction is inline: a background goroutine would hold the same lock for
 the same time and only add a lifecycle. `pending` is never compacted.
 The thresholds are internal constants, not configuration. Not resliced
-with `tickets[head:]`: that keeps the whole old array alive and does
+with `queued[head:]`: that keeps the whole old array alive and does
 nothing for holes.
 
 ## Construction, packages, logging
