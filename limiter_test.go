@@ -60,10 +60,10 @@ type fakeStore struct {
 	enqueueCalls atomic.Int64
 }
 
-func (s *fakeStore) Enqueue(context.Context, time.Duration) (stepline.EnqueueResult, error) {
+func (s *fakeStore) Enqueue(context.Context, time.Duration) (stepline.EnqueueResult, bool, error) {
 	s.enqueueCalls.Add(1)
 
-	return stepline.EnqueueResult{}, nil
+	return stepline.EnqueueResult{}, false, nil
 }
 
 func (s *fakeStore) Cancel(context.Context, ...int64) error {

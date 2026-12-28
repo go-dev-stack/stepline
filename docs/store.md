@@ -6,7 +6,7 @@ but not planned.
 
 ```go
 type Store interface {
-	Enqueue(ctx context.Context, budget time.Duration) (EnqueueResult, error)
+	Enqueue(ctx context.Context, budget time.Duration) (result EnqueueResult, ok bool, err error)
 	Cancel(ctx context.Context, tickets ...int64) error
 	Subscribe(ctx context.Context) (<-chan *CancelEvent, error)
 	Interval() time.Duration
@@ -20,8 +20,8 @@ A store must:
   durations and counters, never timestamps.
 - Trim by clock: every operation first removes the tickets whose slot has
   passed and moves the head forward. A ticket sends nothing when it fires.
-- Refuse a ticket in `Enqueue` when its wait is longer than `budget`: reply
-  with ticket 0.
+- Refuse a ticket in `Enqueue` when its wait is longer than `budget`: add
+  nothing and return `ok` false.
 - In `Cancel`, take the numbers already sorted ascending and never sort
   them. Publish one event per call, version first, listing only the numbers
   actually removed.

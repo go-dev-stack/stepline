@@ -22,15 +22,17 @@ func TestRealScriptsEndToEnd(t *testing.T) {
 	store, err := redisstore.NewStore(ctx, client, "store-test", 1, stepline.PerSecond)
 	require.NoError(t, err)
 
-	first, err := store.Enqueue(ctx, 5*time.Second)
+	first, ok, err := store.Enqueue(ctx, 5*time.Second)
 	require.NoError(t, err)
+	require.True(t, ok)
 
 	assert.Equal(t, int64(1), first.Ticket)
 	assert.Zero(t, first.Wait)
 	assert.Zero(t, first.Version)
 
-	second, err := store.Enqueue(ctx, 5*time.Second)
+	second, ok, err := store.Enqueue(ctx, 5*time.Second)
 	require.NoError(t, err)
+	require.True(t, ok)
 
 	assert.Equal(t, int64(2), second.Ticket)
 	assert.Positive(t, second.Wait)

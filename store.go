@@ -12,7 +12,7 @@ type EnqueueResult struct {
 }
 
 type Store interface {
-	Enqueue(ctx context.Context, budget time.Duration) (EnqueueResult, error)
+	Enqueue(ctx context.Context, budget time.Duration) (result EnqueueResult, ok bool, err error)
 	Cancel(ctx context.Context, tickets ...int64) error
 	Subscribe(ctx context.Context) (<-chan *CancelEvent, error)
 	Interval() time.Duration

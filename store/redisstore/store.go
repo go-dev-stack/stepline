@@ -117,42 +117,46 @@ func toInt64(v interface{}) (int64, error) {
 	}
 }
 
-func (s *redisStore) Enqueue(ctx context.Context, budget time.Duration) (stepline.EnqueueResult, error) {
+func (s *redisStore) Enqueue(ctx context.Context, budget time.Duration) (stepline.EnqueueResult, bool, error) {
 	budgetUs := max(budget.Microseconds(), 0)
 
 	keys := []string{s.queueKey, s.headKey, s.seqKey, s.verKey}
 
 	res, err := s.enqueueScript.Run(ctx, s.client, keys, s.interval.Microseconds(), budgetUs).Result()
 	if err != nil {
-		return stepline.EnqueueResult{}, err
+		return stepline.EnqueueResult{}, false, err
 	}
 
 	values, ok := res.([]interface{})
 
 	if !ok || len(values) != 3 {
-		return stepline.EnqueueResult{}, fmt.Errorf("redisstore: unexpected enqueue reply %v", res)
+		return stepline.EnqueueResult{}, false, fmt.Errorf("redisstore: unexpected enqueue reply %v", res)
 	}
 
 	ticket, err := toInt64(values[0])
 	if err != nil {
-		return stepline.EnqueueResult{}, err
+		return stepline.EnqueueResult{}, false, err
 	}
 
 	waitUs, err := toInt64(values[1])
 	if err != nil {
-		return stepline.EnqueueResult{}, err
+		return stepline.EnqueueResult{}, false, err
 	}
 
 	version, err := toInt64(values[2])
 	if err != nil {
-		return stepline.EnqueueResult{}, err
+		return stepline.EnqueueResult{}, false, err
+	}
+
+	if ticket == 0 {
+		return stepline.EnqueueResult{}, false, nil
 	}
 
 	return stepline.EnqueueResult{
 		Ticket:  ticket,
 		Wait:    time.Duration(waitUs) * time.Microsecond,
 		Version: version,
-	}, nil
+	}, true, nil
 }
 
 func (s *redisStore) Cancel(ctx context.Context, tickets ...int64) error {

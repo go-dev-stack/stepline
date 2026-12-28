@@ -112,14 +112,14 @@ func (l *Limiter) Wait(ctx context.Context) error {
 
 	t := l.reg.registerPending()
 
-	result, err := l.store.Enqueue(ctx, budget)
+	result, ok, err := l.store.Enqueue(ctx, budget)
 	if err != nil {
 		l.reg.removePending(t)
 
 		return fmt.Errorf("stepline: enqueue: %w: %w", ErrStoreUnavailable, err)
 	}
 
-	if result.Ticket == 0 {
+	if !ok {
 		l.reg.removePending(t)
 
 		return ErrDeadlineTooShort

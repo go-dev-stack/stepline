@@ -248,7 +248,7 @@ Per ticket, one value: dueAt.
    the Store. The deadline is the only bound the design relies on, so it
    is mandatory; a caller that wants "as long as it takes" says so with
    an explicit long timeout.
-1. Enqueue reply: number 0 means the wait does not fit the caller's
+1. Enqueue reply: `ok` false means the wait does not fit the caller's
    deadline, return `ErrDeadlineTooShort`, nothing to clean up. Otherwise
    dueAt = now + wait, remember the reply version.
 2. Event `cancelled` with version above my reply's: count the listed
