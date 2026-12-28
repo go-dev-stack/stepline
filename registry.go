@@ -3,6 +3,7 @@ package stepline
 import (
 	"slices"
 	"sync"
+	"time"
 )
 
 const (
@@ -20,27 +21,28 @@ type registry struct {
 	pending  []*ticket
 	head     int
 	live     int
-	dead     int
 	draining bool
 	drained  chan struct{}
+	interval time.Duration
 }
 
 func (r *registry) registerPending() *ticket {
-	t := newTicket()
+	t := &ticket{}
 
 	r.mu.Lock()
+	defer r.mu.Unlock()
 
 	r.pending = append(r.pending, t)
-	r.mu.Unlock()
 
 	return t
 }
 
 func (r *registry) removePending(t *ticket) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
+
 	r.removePendingLocked(t)
 	r.checkDrainedLocked()
-	r.mu.Unlock()
 }
 
 func (r *registry) removePendingLocked(t *ticket) {
@@ -53,31 +55,50 @@ func (r *registry) removePendingLocked(t *ticket) {
 	}
 }
 
-func (r *registry) promote(t *ticket, number, version int64) int64 {
+// promote runs when the enqueue reply arrives. The ticket gets its number.
+//
+// Cancel events that came while the reply was in flight wait in the backlog.
+// Those that happened after the enqueue are counted here: each cancelled
+// ticket with a smaller number takes one interval off the wait.
+//
+// mustWait true means that timer's started and registry.remove must be called later.
+// False result means that ticket already fired and timer was never started.
+func (r *registry) promote(t *ticket, reply EnqueueResult) (mustWait bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	r.removePendingLocked(t)
 
-	t.number = number
-	t.replyVersion = version
+	t.number = reply.Ticket
+	t.replyVersion = reply.Version
 
 	var applied int64
 
 	for _, ev := range t.backlog {
-		if ev.Version <= version {
+		if ev.Version <= reply.Version {
 			continue
 		}
 
-		below, _ := slices.BinarySearch(ev.Tickets, number)
+		below, _ := slices.BinarySearch(ev.Tickets, reply.Ticket)
 
 		applied += int64(below)
 	}
 
 	t.backlog = nil
+
+	wait := reply.Wait - time.Duration(applied)*r.interval
+
+	if wait <= 0 {
+		r.checkDrainedLocked()
+
+		return false
+	}
+
+	t.dueAt = time.Now().Add(wait)
+	t.timer = time.NewTimer(wait)
 	r.insertLocked(t)
 
-	return applied
+	return true
 }
 
 func (r *registry) insertLocked(t *ticket) {
@@ -116,6 +137,7 @@ func (r *registry) insertLocked(t *ticket) {
 
 func (r *registry) remove(t *ticket) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 
 	if t.idx < len(r.queued) && r.queued[t.idx] == t {
 		r.queued[t.idx] = nil
@@ -128,14 +150,11 @@ func (r *registry) remove(t *ticket) {
 			}
 		}
 
-		r.dead++
-
 		r.live--
+
 		r.compactLocked()
 		r.checkDrainedLocked()
 	}
-
-	r.mu.Unlock()
 }
 
 func (r *registry) checkDrainedLocked() {
@@ -161,7 +180,9 @@ func (r *registry) beginDrain() chan struct{} {
 }
 
 func (r *registry) compactLocked() {
-	if r.dead <= r.live || r.dead <= compactDeadFloor {
+	dead := len(r.queued) - r.live
+
+	if dead <= r.live || dead <= compactDeadFloor {
 		return
 	}
 
@@ -172,7 +193,6 @@ func (r *registry) compactLocked() {
 	}
 
 	r.head = 0
-	r.dead = 0
 }
 
 func (r *registry) compactIntoNewSliceLocked() {
@@ -208,7 +228,9 @@ func (r *registry) compactInPlaceLocked() {
 
 func (r *registry) applyCancel(ev *CancelEvent) (notified, skipped int) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
 
+	now := time.Now()
 	j := 0
 	n := len(ev.Tickets)
 
@@ -224,15 +246,8 @@ func (r *registry) applyCancel(ev *CancelEvent) (notified, skipped int) {
 		}
 
 		if j > 0 && t.replyVersion < ev.Version {
-			t.pending.Add(int64(j))
-
-			// notify has a buffer of 1, so the ticket blocking applyCancel.
-			// At most 1 signal is sufficient:
-			// receiver should be invoked single time and will process all the events.
-			select {
-			case t.notify <- struct{}{}:
-			default:
-			}
+			t.dueAt = t.dueAt.Add(-time.Duration(j) * r.interval)
+			t.timer.Reset(t.dueAt.Sub(now))
 
 			notified++
 		} else {
@@ -243,8 +258,6 @@ func (r *registry) applyCancel(ev *CancelEvent) (notified, skipped int) {
 	for _, p := range r.pending {
 		p.backlog = append(p.backlog, ev)
 	}
-
-	r.mu.Unlock()
 
 	return notified, skipped
 }
@@ -265,7 +278,6 @@ func (r *registry) drainNumbers() []int64 {
 	r.pending = nil
 	r.head = 0
 	r.live = 0
-	r.dead = 0
 
 	return nums
 }

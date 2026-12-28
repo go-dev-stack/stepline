@@ -22,10 +22,9 @@ func WithLogger(logger *slog.Logger) Option {
 }
 
 type Limiter struct {
-	store    Store
-	interval time.Duration
-	logger   *slog.Logger
-	reg      *registry
+	store  Store
+	logger *slog.Logger
+	reg    *registry
 
 	closed  atomic.Bool
 	closing chan struct{}
@@ -44,8 +43,6 @@ func NewLimiter(store Store, opts ...Option) (*Limiter, error) {
 		opt(&cfg)
 	}
 
-	interval := store.Interval()
-
 	subscriptionCtx, cancelSubscription := context.WithCancel(context.Background())
 
 	events, err := store.Subscribe(subscriptionCtx)
@@ -57,9 +54,8 @@ func NewLimiter(store Store, opts ...Option) (*Limiter, error) {
 
 	l := &Limiter{
 		store:              store,
-		interval:           interval,
 		logger:             cfg.logger,
-		reg:                &registry{},
+		reg:                &registry{interval: store.Interval()},
 		closing:            make(chan struct{}),
 		cancelSubscription: cancelSubscription,
 		subscriptionDone:   make(chan struct{}),
@@ -125,52 +121,30 @@ func (l *Limiter) Wait(ctx context.Context) error {
 		return ErrDeadlineTooShort
 	}
 
-	applied := l.reg.promote(t, result.Ticket, result.Version)
-	wait := max(result.Wait-time.Duration(applied)*l.interval, 0)
-
-	if wait == 0 {
-		l.reg.remove(t)
-
+	if !l.reg.promote(t, result) {
 		return nil
 	}
 
-	dueAt := time.Now().Add(wait)
-	timer := time.NewTimer(wait)
 	defer func() {
-		timer.Stop()
 		l.reg.remove(t)
+		t.timer.Stop()
 	}()
 
-	for {
-		select {
-		case <-timer.C:
-			return nil
+	select {
+	case <-t.timer.C:
+		return nil
 
-		case <-t.notify:
-			n := t.pending.Swap(0)
+	case <-ctx.Done():
+		cancelCtx := context.WithoutCancel(ctx)
 
-			dueAt = dueAt.Add(-time.Duration(n) * l.interval)
-
-			remaining := time.Until(dueAt)
-
-			if remaining <= 0 {
-				return nil
-			}
-
-			timer.Reset(remaining)
-
-		case <-ctx.Done():
-			cancelCtx := context.WithoutCancel(ctx)
-
-			if cancelErr := l.store.Cancel(cancelCtx, result.Ticket); cancelErr != nil {
-				l.logger.DebugContext(ctx, "stepline: cancel failed", "ticket", result.Ticket, "error", cancelErr)
-			}
-
-			return ctx.Err()
-
-		case <-l.closing:
-			return ErrClosed
+		if cancelErr := l.store.Cancel(cancelCtx, result.Ticket); cancelErr != nil {
+			l.logger.DebugContext(ctx, "stepline: cancel failed", "ticket", result.Ticket, "error", cancelErr)
 		}
+
+		return ctx.Err()
+
+	case <-l.closing:
+		return ErrClosed
 	}
 }
 

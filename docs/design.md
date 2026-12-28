@@ -11,8 +11,8 @@ the [glossary](../README.md#glossary). Open work is in the
 |---|---|---|---|
 | Store | one Redis, shared by every process | forever | the queue, the clock, the events. `Store` is the interface name; Redis is its only implementation, and this document describes the Redis behaviour directly |
 | Limiter | one per process per limiter key | from construction to `Shutdown(timeout)` | the Store, the interval read from it, a `*slog.Logger` (Debug only, discard when absent), the Subscriber, the registry of tickets waiting in this process. Safe for concurrent use by any number of callers |
-| Subscriber | one goroutine per Limiter | as long as the Limiter | the stream reader connection and the ID of the last entry it processed; parses each event once and applies it to the registry with `applyCancel`, adding a count to every affected ticket's counter and poking it (see [Fan-out](#fan-out-how-one-event-reaches-the-tickets-of-a-process)) |
-| Ticket | one per `Wait(ctx)` call | from `Wait` start to `Wait` return | its number, dueAt, one timer, its entry in the registry, the `ticket` struct (counter, notify channel, backlog). It is the calling goroutine itself, blocked inside `Wait` until its slot. That goroutine already exists before `Wait` is called: a gin handler goroutine, an asynq worker, or one of the errgroup goroutines that call the client in parallel. Inside `Wait` there are no goroutines either, only one `select` over four channels: the timer, the notify channel, `ctx.Done()`, and the Limiter's closing channel |
+| Subscriber | one goroutine per Limiter | as long as the Limiter | the stream reader connection and the ID of the last entry it processed; parses each event once and applies it to the registry with `applyCancel`, moving every affected ticket's dueAt and resetting its timer (see [Fan-out](#fan-out-how-one-event-reaches-the-tickets-of-a-process)) |
+| Ticket | one per `Wait(ctx)` call | from `Wait` start to `Wait` return | its number, dueAt, one timer, its entry in the registry, the `ticket` struct (dueAt, timer, backlog). It is the calling goroutine itself, blocked inside `Wait` until its slot. That goroutine already exists before `Wait` is called: a gin handler goroutine, an asynq worker, or one of the errgroup goroutines that call the client in parallel. Inside `Wait` there are no goroutines either, only one `select` over three channels: the timer, `ctx.Done()`, and the Limiter's closing channel |
 | Caller | outside the package | | the goroutine that calls `Wait` before each request to the provider. How it is wired into the caller's code is the caller's choice, not designed here |
 
 ## Limiter key
@@ -254,7 +254,7 @@ Per ticket, one value: dueAt.
 2. Event `cancelled` with version above my reply's: count the listed
    numbers below mine, dueAt = dueAt - count * interval.
 3. Timer at dueAt: `Wait` returns nil. Nothing is sent to the Store; the
-   ticket stops its timer and leaves the registry.
+   ticket leaves the registry and stops its timer.
 4. `ctx.Done()`: send `Cancel` on `context.WithoutCancel(ctx)`, so the
    cancel still reaches Redis after the caller's context died; the Redis
    client's own timeouts bound the call. Then return `ctx.Err()`.
@@ -270,20 +270,19 @@ Per ticket, one value: dueAt.
    when its last live or pending ticket is removed, so it never polls.
    There is no separate `Close`.
 
-The `select` inside `Wait` has four cases: the ticket's timer, its notify
-channel, `ctx.Done()`, and one Limiter-wide closing channel that the hard
-stop of `Shutdown` closes. One `time.Timer` per ticket, `Reset` only when
-dueAt changes. After a wake-up subtracts intervals, if the remaining time
-is at or below zero `Wait` returns nil right there; it never resets the
-timer into the past. A past-time timer would only join the random choice
-between ready select cases, and the due slot must win over another
-wake-up, `ctx.Done()` or closing.
+The `select` inside `Wait` has three cases: the ticket's timer,
+`ctx.Done()`, and one Limiter-wide closing channel that the hard stop of
+`Shutdown` closes. One `time.Timer` per ticket, `Reset` only when dueAt
+changes, by `applyCancel`. A ticket that is already due when its reply
+arrives gets no timer, `Wait` returns nil immediately. An event can move dueAt
+to now or into the past; the timer then fires immediately, and if `ctx.Done()`
+or closing is ready at the same moment, `select` picks one at random.
 
 ### Fan-out: how one event reaches the tickets of a process
 
 Every happy-path event means the same thing for a ticket, "subtract some
-intervals", so the Subscriber does not forward events, it forwards a
-count.
+intervals", so the Subscriber does not forward events, it moves each
+affected ticket's dueAt itself.
 
 The event. The Subscriber parses the payload `cancelled <version> <n>
 ...` once into one heap value `{version int64, numbers []int64}` and
@@ -291,15 +290,12 @@ hands the same pointer to every consumer, all read-only. `numbers` is
 ascending because the caller of `Cancel` sorts and the Store publishes in
 the given order; the Subscriber never sorts and never copies it.
 
-The `ticket` struct. One per waiting ticket: `number`, `replyVersion`, `pending`
-(an atomic counter of intervals to subtract), `notify` (a channel of size
-one, used only as a wake-up), `backlog` (a slice of event pointers, used
-only before the reply arrives), `idx` (its index in `queued`, so a
-removal is O(1) and needs no scan). The counter carries the value, the channel
-only says "look"; a `chan int` of size one could not add up two wake-ups
-without blocking the Subscriber or losing a count. Pointers, not structs,
-in the backlog: the event is one shared object and the GC follows the
-same references either way. About 150 bytes per ticket, 9MB at 60k.
+The `ticket` struct. One per waiting ticket: `number`, `replyVersion`,
+`dueAt`, `timer`, `backlog` (a slice of event pointers, used only before
+the reply arrives), `idx` (its index in `queued`, so a removal is O(1) and
+needs no scan). Pointers, not structs, in the backlog: the event is one
+shared object and the GC follows the same references either way. About 150
+bytes per ticket, 9MB at 60k.
 
 The registry. One structure owned by the Limiter, guarded by one mutex:
 
@@ -308,12 +304,13 @@ The registry. One structure owned by the Limiter, guarded by one mutex:
   and version unknown. A handful at any moment.
 - `head int`, index of the first live entry in `queued`; everything
   before it is consumed.
-- `live int`, `dead int` (holes plus consumed prefix).
+- `live int`, the number of tickets in `queued`. The dead entries (holes
+  plus consumed prefix) are not stored: `dead` is `len(queued) - live`.
 
 Two parties touch it. Tickets, in their callers' goroutines: register,
 move from `pending` to `queued` on reply, leave on fire, cancel or
 `ErrClosed`. The Subscriber goroutine: one pass per event. They meet only
-through the mutex; the Subscriber never calls into a ticket, a ticket
+through the mutex; the Subscriber wakes no ticket goroutine, a ticket
 never sees an event.
 
 Registration happens before the enqueue request, not after the reply:
@@ -322,10 +319,12 @@ then send the request. While the reply is in flight the Subscriber
 appends every event pointer to that ticket's backlog instead of counting.
 When the reply arrives the ticket fills in number and version, applies
 the backlog events whose version is above its own (count the numbers
-below its number, subtract), clears the backlog, and moves from `pending`
-into `queued`. An event processed before the ticket existed was applied
-before the enqueue, so its version is below the reply's and is correctly
-ignored. This is exact, needs no size, and closes the only way a ticket
+below its number, subtract) and clears the backlog. If no wait is left,
+`Wait` returns nil. Otherwise the ticket sets dueAt, starts its timer and
+moves from `pending` into `queued`. An event processed before the ticket
+existed was applied before the enqueue, so its version is below the
+reply's and is correctly ignored. This is exact, needs no size, and
+closes the only way a ticket
 could miss a shift. A missed shift is not "late and safe": the ticket
 would fire in the slot that now belongs to the ticket behind it, two
 calls in one interval. The backlog has no cap; it grows by one pointer
@@ -351,22 +350,18 @@ of merge sort, a two-pointer linear merge of two sorted lists:
 2. While `numbers[j]` is below `queued[i].number`, advance `j`. Now `j`
    is exactly how many cancelled numbers are below this ticket.
 3. If `j` is above zero and `queued[i].replyVersion` is below the
-   event's version: `pending.Add(j)`, non-blocking send on `notify`. If
-   the channel already holds a wake-up the send is skipped; the counter
-   keeps the truth.
+   event's version: subtract `j` intervals from its dueAt and `Reset` its
+   timer to the time left. The current time is read once per event. A time
+   left of zero or less fires the timer immediately.
 4. Advance `i`. `j` never moves back, because the next ticket has a
    bigger number.
 5. Then over `pending`: append the event pointer to each backlog.
 
 Each index moves forward only, so one event costs `len(queued) +
-len(numbers)` steps plus one add and one send per affected ticket: 6k
+len(numbers)` steps plus one `Reset` per affected ticket: 6k
 tickets and a 6k batch is 12k steps. No search, no map iteration. With
 tickets 13, 16, 17, 20, 22 and numbers 14, 15, 21: at 13 `j` stays 0; at
 16 `j` moves to 2; at 17 and 20 it stays 2; at 22 it moves to 3.
-
-The wake, in the ticket's own goroutine, after the lock is released: swap
-`pending` to zero, subtract that many intervals from dueAt, return nil if
-already due, otherwise `Reset` the timer.
 
 Registry maintenance. Removal never shifts anything: a ticket leaving
 from the front sets its entry to nil and advances `head`; a ticket leaving
@@ -382,7 +377,7 @@ overwritten; the prefix before `head` needs no clearing, `w` writes over
 it), `clear` on the tail beyond the new length so the GC can take those
 tickets, then `queued = queued[:w]`, safe because the capacity stays
 and later appends write over nil slots. Both ways end with `head = 0`,
-`dead = 0`, and ticket pointers unchanged, so every ticket keeps its
+no dead entries, and ticket pointers unchanged, so every ticket keeps its
 own. The shrink check runs only inside a triggered compaction, never on
 its own. Cost O(live) once per `live` removals, a few hundred
 microseconds at 60k tickets, which lands on one caller's `Wait` return.
