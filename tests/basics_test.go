@@ -178,6 +178,8 @@ func newLimiter(t *testing.T, decorators ...func(stepline.Store) stepline.Store)
 	require.NoError(t, err)
 	require.Equal(t, interval, store.Interval())
 
+	store = &checkedStore{Store: store, t: t}
+
 	for _, decorate := range decorators {
 		store = decorate(store)
 	}
