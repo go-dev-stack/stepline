@@ -136,7 +136,6 @@ func (l *Limiter) Wait(ctx context.Context) error {
 
 	dueAt := time.Now().Add(wait)
 	timer := time.NewTimer(wait)
-
 	defer func() {
 		timer.Stop()
 		l.reg.remove(t)
@@ -198,15 +197,11 @@ func (l *Limiter) doShutdown(timeout time.Duration) error {
 		return nil
 	}
 
-	timer := time.NewTimer(timeout)
-
-	defer timer.Stop()
-
 	select {
 	case <-drained:
 		return nil
 
-	case <-timer.C:
+	case <-time.After(timeout):
 		nums := l.reg.drainNumbers()
 		close(l.closing)
 
