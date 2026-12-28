@@ -6,9 +6,12 @@ import (
 )
 
 const (
-	compactDeadFloor       = 1024
+	// Compaction starts only above this many dead entries (tickets that left).
+	compactDeadFloor = 1024
+	// Compaction moves to a smaller slice when cap is above this many times the live tickets.
 	compactShrinkCapFactor = 4
-	compactShrinkCapFloor  = 1024
+	// A slice with cap at or below this is never replaced by a smaller one.
+	compactShrinkCapFloor = 1024
 )
 
 type registry struct {
@@ -163,36 +166,44 @@ func (r *registry) compactLocked() {
 	}
 
 	if cap(r.queued) > compactShrinkCapFactor*r.live && cap(r.queued) > compactShrinkCapFloor {
-		fresh := make([]*ticket, r.live)
-		w := 0
-
-		for i := r.head; i < len(r.queued); i++ {
-			if t := r.queued[i]; t != nil {
-				fresh[w] = t
-				t.idx = w
-				w++
-			}
-		}
-
-		r.queued = fresh
+		r.compactIntoNewSliceLocked()
 	} else {
-		w := 0
-
-		for i := r.head; i < len(r.queued); i++ {
-			if t := r.queued[i]; t != nil {
-				r.queued[w] = t
-				t.idx = w
-				w++
-			}
-		}
-
-		clear(r.queued[w:])
-
-		r.queued = r.queued[:w]
+		r.compactInPlaceLocked()
 	}
 
 	r.head = 0
 	r.dead = 0
+}
+
+func (r *registry) compactIntoNewSliceLocked() {
+	fresh := make([]*ticket, r.live)
+	w := 0
+
+	for i := r.head; i < len(r.queued); i++ {
+		if t := r.queued[i]; t != nil {
+			fresh[w] = t
+			t.idx = w
+			w++
+		}
+	}
+
+	r.queued = fresh
+}
+
+func (r *registry) compactInPlaceLocked() {
+	w := 0
+
+	for i := r.head; i < len(r.queued); i++ {
+		if t := r.queued[i]; t != nil {
+			r.queued[w] = t
+			t.idx = w
+			w++
+		}
+	}
+
+	clear(r.queued[w:])
+
+	r.queued = r.queued[:w]
 }
 
 func (r *registry) applyCancel(ev *CancelEvent) (notified, skipped int) {
