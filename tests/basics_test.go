@@ -158,7 +158,16 @@ func assertOneIntervalLater(t *testing.T, from, at time.Time) {
 	assert.Less(t, elapsed, 2*interval)
 }
 
-func newLimiter(t *testing.T) *stepline.Limiter {
+func assertTwoIntervalsLater(t *testing.T, from, at time.Time) {
+	t.Helper()
+
+	elapsed := at.Sub(from)
+
+	assert.GreaterOrEqual(t, elapsed, 2*interval)
+	assert.Less(t, elapsed, 3*interval)
+}
+
+func newLimiter(t *testing.T, decorators ...func(stepline.Store) stepline.Store) *stepline.Limiter {
 	t.Helper()
 
 	client := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
@@ -168,6 +177,10 @@ func newLimiter(t *testing.T) *stepline.Limiter {
 	store, err := redisstore.NewStore(t.Context(), client, "provider", rate, stepline.PerSecond)
 	require.NoError(t, err)
 	require.Equal(t, interval, store.Interval())
+
+	for _, decorate := range decorators {
+		store = decorate(store)
+	}
 
 	limiter, err := stepline.NewLimiter(store)
 	require.NoError(t, err)
