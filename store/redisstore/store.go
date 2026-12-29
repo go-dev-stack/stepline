@@ -12,7 +12,7 @@ import (
 	"github.com/go-dev-stack/stepline"
 )
 
-const intervalRoundingUnit = 100 * time.Microsecond
+const intervalRoundingUnit = time.Microsecond
 
 type Option func(*config)
 
