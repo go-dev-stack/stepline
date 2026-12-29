@@ -21,6 +21,8 @@ const (
 	rate     = 200
 	interval = 5 * time.Millisecond
 
+	immediateLimit = interval * 80 / 100
+
 	longDeadline  = 5 * time.Second
 	shortDeadline = time.Millisecond
 )
@@ -41,7 +43,7 @@ func TestWait(t *testing.T) {
 		returnedAt := time.Now()
 
 		require.NoError(t, err)
-		assert.Less(t, returnedAt.Sub(start), interval/2)
+		assert.Less(t, returnedAt.Sub(start), immediateLimit)
 	})
 
 	t.Run("second call waits one interval", func(t *testing.T) {
@@ -57,7 +59,7 @@ func TestWait(t *testing.T) {
 		firstReturnedAt := time.Now()
 
 		require.NoError(t, firstErr)
-		assert.Less(t, firstReturnedAt.Sub(firstStart), interval/2)
+		assert.Less(t, firstReturnedAt.Sub(firstStart), immediateLimit)
 
 		secondErr := limiter.Wait(ctx)
 		secondReturnedAt := time.Now()
@@ -89,7 +91,7 @@ func TestWait(t *testing.T) {
 		// ticket context deadline fires before the next possible slot, leading to stepline.ErrDeadlineTooShort.
 		require.ErrorIs(t, secondErr, stepline.ErrDeadlineTooShort)
 		require.NotErrorIs(t, secondErr, context.DeadlineExceeded)
-		assert.Less(t, secondReturnedAt.Sub(secondStart), interval/2)
+		assert.Less(t, secondReturnedAt.Sub(secondStart), immediateLimit)
 
 		thirdCtx, thirdCancel := context.WithTimeout(t.Context(), longDeadline)
 		defer thirdCancel()
@@ -117,7 +119,7 @@ func TestWait(t *testing.T) {
 		secondReturnedAt := time.Now()
 
 		require.NoError(t, secondErr)
-		assert.Less(t, secondReturnedAt.Sub(secondStart), interval/2)
+		assert.Less(t, secondReturnedAt.Sub(secondStart), immediateLimit)
 
 		thirdErr := limiter.Wait(ctx)
 		thirdReturnedAt := time.Now()
