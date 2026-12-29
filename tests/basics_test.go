@@ -2,10 +2,11 @@ package tests_test
 
 import (
 	"context"
+	"crypto/rand"
+	"os"
 	"testing"
 	"time"
 
-	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,11 +18,11 @@ import (
 const (
 	// interval is big enough to avoid problems with late goroutine awakening and
 	// small enough to not run tests for too long.
-	rate     = 10
-	interval = 100 * time.Millisecond
+	rate     = 200
+	interval = 5 * time.Millisecond
 
 	longDeadline  = 5 * time.Second
-	shortDeadline = 10 * time.Millisecond
+	shortDeadline = time.Millisecond
 )
 
 func TestWait(t *testing.T) {
@@ -170,11 +171,13 @@ func assertTwoIntervalsLater(t *testing.T, from, at time.Time) {
 func newLimiter(t *testing.T, decorators ...func(stepline.Store) stepline.Store) *stepline.Limiter {
 	t.Helper()
 
-	client := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	client := redis.NewClient(&redis.Options{Addr: os.Getenv(redisAddrEnv)})
 
 	t.Cleanup(func() { client.Close() })
 
-	store, err := redisstore.NewStore(t.Context(), client, "provider", rate, stepline.PerSecond)
+	warmUpConnections(t, client)
+
+	store, err := redisstore.NewStore(t.Context(), client, "provider-"+rand.Text(), rate, stepline.PerSecond)
 	require.NoError(t, err)
 	require.Equal(t, interval, store.Interval())
 
@@ -192,4 +195,16 @@ func newLimiter(t *testing.T, decorators ...func(stepline.Store) stepline.Store)
 	})
 
 	return limiter
+}
+
+func warmUpConnections(t *testing.T, client *redis.Client) {
+	t.Helper()
+
+	first := client.Conn()
+	second := client.Conn()
+
+	require.NoError(t, first.Ping(t.Context()).Err())
+	require.NoError(t, second.Ping(t.Context()).Err())
+	require.NoError(t, first.Close())
+	require.NoError(t, second.Close())
 }

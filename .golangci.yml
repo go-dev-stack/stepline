@@ -247,6 +247,10 @@ linters:
         linters: [ revive ]
       - text: 'exported \S+ \S+ should have comment( \(or a comment on this block\))? or be unexported'
         linters: [ revive ]
+      # gomoddirectives is usually helpful. The e2e tests are an isolated module,
+      # and a local replace keeps their setup simple.
+      - path: 'tests/go\.mod'
+        linters: [ gomoddirectives ]
       - path: '_test\.go'
         linters:
           - bodyclose
